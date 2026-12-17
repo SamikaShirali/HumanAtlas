@@ -87,21 +87,42 @@ document.querySelectorAll(".navbtn").forEach(b=>b.onclick=()=>{if(b.dataset.page
 $("backHome").onclick=()=>{showPage("home");if(window.disposeModel)window.disposeModel();};
 document.querySelectorAll(".tab").forEach(b=>b.onclick=()=>setTab(b.dataset.tab));
 renderCards();
+const scanImageCache=new Map();
+async function resolveScanImage(item){
+ if(item.image)return {url:item.image,source:item.credit||"",license:item.source||"Image source listed on Wikimedia Commons"};
+ if(scanImageCache.has(item.name))return scanImageCache.get(item.name);
+ const task=(async()=>{
+  const terms=[item.name,item.organ,item.type].filter(Boolean).join(" ");
+  const api="https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch="+encodeURIComponent("filetype:bitmap "+terms)+"&gsrnamespace=6&gsrlimit=8&prop=imageinfo&iiprop=url|extmetadata&iiurlwidth=700&format=json&origin=*";
+  try{
+   const response=await fetch(api,{mode:"cors"});
+   if(!response.ok)throw new Error("Image search unavailable");
+   const data=await response.json();
+   const pages=Object.values(data.query?.pages||{});
+   const valid=pages.map(page=>({page,info:page.imageinfo?.[0]})).filter(x=>x.info&&(x.info.thumburl||x.info.url)&&/\.(jpe?g|png|webp)$/i.test(x.info.thumburl||x.info.url));
+   if(!valid.length)throw new Error("No matching image");
+   const chosen=valid[0], meta=chosen.info.extmetadata||{};
+   return {url:chosen.info.thumburl||chosen.info.url,source:"https://commons.wikimedia.org/wiki/"+encodeURIComponent(chosen.page.title.replace(/ /g,"_")),license:(meta.LicenseShortName?.value||"Check file licence")+" · Wikimedia Commons"};
+  }catch(error){return null;}
+ })();
+ scanImageCache.set(item.name,task);
+ return task;
+}
 function renderScanCatalogue(){
  const host=$("scanCatalogue");host.replaceChildren();
  const modalitySvg='<svg viewBox="0 0 100 100" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><rect x="17" y="13" width="66" height="74" rx="7" opacity=".55"/><path d="M28 26h44M28 74h44" opacity=".45"/><path d="M50 28c-13 0-20 10-20 22s7 22 20 22 20-10 20-22-7-22-20-22Z" opacity=".7"/><path d="M50 34c-8 0-13 7-13 16s5 16 13 16 13-7 13-16-5-16-13-16Z" opacity=".55"/><path d="M29 50h42M50 29v42" opacity=".25"/></svg>';
+ const observer=typeof IntersectionObserver!=="undefined"?new IntersectionObserver(entries=>{entries.forEach(entry=>{if(!entry.isIntersecting)return;const img=entry.target;observer.unobserve(img);const item=img._scanItem;resolveScanImage(item).then(found=>{if(found){img.src=found.url;img.alt="Wikimedia Commons "+item.type+" example for "+item.name;}else{img.replaceWith(Object.assign(document.createElement("div"),{className:"scan-thumb-placeholder",innerHTML:modalitySvg+"<small>"+item.type+"</small>"}));}});});},{rootMargin:"180px"}):null;
  SCAN_CASES.forEach(item=>{
   const card=document.createElement("button");card.type="button";
   const thumb=document.createElement("div");thumb.className="scan-thumb";
-  if(item.image){
-   const img=document.createElement("img");img.loading="lazy";img.decoding="async";img.src=item.image;img.alt="Example "+item.type+" scan";img.onerror=()=>{thumb.innerHTML='<div class="scan-thumb-placeholder">'+modalitySvg+'<small>'+item.type+'</small></div>';};thumb.append(img);
-  }else{
-   thumb.innerHTML='<div class="scan-thumb-placeholder">'+modalitySvg+'<small>'+item.type+'</small></div>';
-  }
+  const img=document.createElement("img");img.loading="lazy";img.decoding="async";img.alt="Loading "+item.type+" preview for "+item.name;img._scanItem=item;
+  if(item.image){img.src=item.image;img.onerror=()=>{img.remove();thumb.innerHTML='<div class="scan-thumb-placeholder">'+modalitySvg+'<small>'+item.type+'</small></div>';};thumb.append(img);}
+  else if(observer){thumb.append(img);observer.observe(img);}
+  else{thumb.innerHTML='<div class="scan-thumb-placeholder">'+modalitySvg+'<small>'+item.type+'</small></div>';resolveScanImage(item).then(found=>{if(found){const picture=document.createElement("img");picture.src=found.url;picture.alt=item.type+" preview for "+item.name;thumb.replaceChildren(picture);}});}
   const copy=document.createElement("div");copy.className="scan-card-copy";
   const name=document.createElement("strong");name.textContent=item.name;
   const meta=document.createElement("span");meta.textContent=item.organ+" · "+item.type;
-  const action=document.createElement("span");action.className="scan-card-action";action.textContent=item.image?"View scan example →":"Open scan topic →";
+  const action=document.createElement("span");action.className="scan-card-action";action.textContent="View scan example →";
   copy.append(name,meta,action);card.append(thumb,copy);
   card.addEventListener("click",()=>{$("scanQuery").value=item.name;renderScan(item.name);$("scanResult").scrollIntoView({behavior:"smooth",block:"start"});});
   host.append(card);
@@ -112,12 +133,14 @@ function renderScan(query){
  const result=$("scanResult");
  if(!q){result.innerHTML='<div class="scan-empty"><strong>Enter a disease or condition.</strong><span>Try pneumonia, brain tumour, fatty liver, kidney stones or coronary artery disease.</span></div>';return;}
  const item=SCAN_CASES.find(x=>x.keywords.some(k=>k.includes(q)||q.includes(k)));
- if(!item){result.innerHTML='<div class="scan-empty"><strong>No curated scan found for “'+query.replace(/[&<>"]/g,"")+'”.</strong><span>This learning library currently includes examples for pneumonia, brain tumour, fatty liver, kidney stones and coronary artery disease. Try one of those terms.</span></div>';return;}
- if(item.image){
- result.innerHTML='<div class="scan-image-wrap"><img loading="lazy" decoding="async" src="'+item.image+'" alt="Educational '+item.type+' example for '+item.name+'"></div><div class="scan-copy"><span class="scan-tag">'+item.organ+' · '+item.type+'</span><h2>'+item.name+'</h2><p>'+item.note+'</p><p class="scan-credit">Image credit: '+item.source+'<br><a href="'+item.credit+'" target="_blank" rel="noopener noreferrer">View image source and licence</a></p></div>';
- } else {
- result.innerHTML='<div class="scan-empty"><strong>'+item.name+' · '+item.type+'</strong><span>'+item.note+'</span><span>Open a public medical-image collection to view appropriately labelled examples. Check image context and licence.</span><a href="'+item.searchUrl+'" target="_blank" rel="noopener noreferrer">Browse public scan images</a></div>';
- }
+ if(!item){result.innerHTML='<div class="scan-empty"><strong>No curated scan found for “'+query.replace(/[&<>"]/g,"")+'”.</strong><span>Try a condition listed in the scan catalogue.</span></div>';return;}
+ result.innerHTML='<div class="scan-image-wrap"><div class="scan-thumb-placeholder"><span>Loading public medical image…</span></div></div><div class="scan-copy"><span class="scan-tag">'+item.organ+' · '+item.type+'</span><h2>'+item.name+'</h2><p>'+item.note+'</p><p class="scan-credit">Image source and licence will be shown when available.</p></div>';
+ resolveScanImage(item).then(found=>{
+  if(!found){const wrap=result.querySelector(".scan-image-wrap");if(wrap)wrap.innerHTML='<div class="scan-empty"><strong>No suitable public image found automatically.</strong><a href="'+(item.searchUrl||"https://commons.wikimedia.org/wiki/Special:MediaSearch?type=image&search="+encodeURIComponent(item.name+" "+item.type))+'" target="_blank" rel="noopener noreferrer">Browse public scan images</a></div>';return;}
+  const wrap=result.querySelector(".scan-image-wrap");if(!wrap)return;
+  const img=document.createElement("img");img.loading="lazy";img.decoding="async";img.src=found.url;img.alt="Educational "+item.type+" image example for "+item.name;wrap.replaceChildren(img);
+  const credit=result.querySelector(".scan-credit");if(credit){credit.textContent="Image source: Wikimedia Commons · "+found.license+" · ";const a=document.createElement("a");a.href=found.source;a.target="_blank";a.rel="noopener noreferrer";a.textContent="View original file and licence";credit.append(a);}
+ });
 }
 renderScanCatalogue();
 $("scanSearch").onclick=()=>renderScan($("scanQuery").value);
